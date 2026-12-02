@@ -4,6 +4,19 @@ All notable changes to the Prayer app (Afnon before 0.24). Versions match `versi
 
 ## [Unreleased]
 
+## [0.40] - 2026-12-02
+
+### Fixed
+- The Chromecast lay asleep and hidden from phones for ten days (2026-11-22 02:02 to 12-02): two hours after the TV
+  went off something put it back to sleep, twice in 26 s (most likely a PlayStation 5 on the TV's HDMI going to
+  rest), and it was woken again once only. It is now woken again up to three times in ten minutes, and what the TV
+  was showing as it went off is kept through that.
+- Home is not pressed as the TV comes on where another device has been made its source since it went off (a games
+  console turned on by its controller): the Chromecast would have taken the TV from it.
+
+### Added
+- `--es test cec` logs what CecBus reads from HDMI-CEC's history.
+
 ## [0.39] - 2026-11-19
 
 ### Fixed

@@ -22,8 +22,8 @@ import java.util.regex.Pattern;
  * hdmi_control` prints), which ends in the history of messages received and sent. An app can't hear HDMI-CEC itself
  * (that takes a permission kept for the system), but one holding DUMP, granted over adb (README), may read that dump.
  * It tells two things nothing else does: the TV asking after its HDMI devices as it powers up, a second or two in,
- * where it selects the Chromecast only 9 to 12 s in; and the Chromecast's broadcasts being refused, which is what
- * leaves the TV's remote reaching nothing (2026-10-24, 11-05, 11-19).
+ * where it selects the Chromecast only 9 to 12 s in; another device being made the TV's source; and the Chromecast's
+ * broadcasts being refused, which is what leaves the TV's remote reaching nothing (2026-10-24, 11-05, 11-19).
  */
 final class CecBus {
     private static final String TAG = "CecBus";
@@ -32,6 +32,10 @@ final class CecBus {
     private static final Pattern LINE = Pattern.compile(
         "^\\s*\\[([RS])\\] time=(\\S+ \\S+) message=<[^>]*> ([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2})*)(.*)$");
     private static final int STANDBY = 0x36, REPORT_POWER_STATUS = 0x90;
+    /** What names the TV's source: <Routing Change> (from, to), <Active Source>, <Set Stream Path>. */
+    private static final int ROUTING_CHANGE = 0x80, ACTIVE_SOURCE = 0x82, SET_STREAM_PATH = 0x86;
+    /** The Chromecast's own HDMI address in the dump ("physical_address: 0x1000" is the TV's HDMI 1). */
+    private static final Pattern OWN_ADDRESS = Pattern.compile("mDeviceInfo: .*physical_address: 0x([0-9A-Fa-f]{4})");
     /**
      * What a TV asks or tells of its own accord, never in answer: Give Device Vendor Id, Give Device Power Status,
      * Give Physical Address, Give OSD Name, Get CEC Version, Vendor Command (With Id), Set Stream Path, Routing Change,
@@ -50,6 +54,11 @@ final class CecBus {
         boolean tvSaysOn;
         /** How many things the TV asked or told of its own accord since then. */
         int tvAsked;
+        /**
+         * The TV's source, as last named since then, is another device: a games console turned on by its controller
+         * turns the TV on and claims it, and is not to have it taken away.
+         */
+        boolean otherSource;
         /** The Chromecast's latest broadcasts were all refused, and when the first of that run went out. */
         boolean refused;
         long refusedSince;
@@ -62,6 +71,8 @@ final class CecBus {
         int at = dump == null ? -1 : dump.indexOf("CEC message history:");
         if (at < 0) return null;
         Reading r = new Reading();
+        Matcher own = OWN_ADDRESS.matcher(dump.substring(0, at));
+        int mine = own.find() ? Integer.parseInt(own.group(1), 16) : -1, source = -1;
         List<long[]> broadcasts = new ArrayList<>();
         for (String line : dump.substring(at).split("\n")) {
             Matcher m = LINE.matcher(line);
@@ -70,6 +81,14 @@ final class CecBus {
             if (hex.length < 2) continue;
             int header = Integer.parseInt(hex[0], 16), opcode = Integer.parseInt(hex[1], 16);
             long time = time(m.group(2));
+            // The TV's source as last named, by any device or by the Chromecast itself.
+            if (time >= since) {
+                if ((opcode == ACTIVE_SOURCE || opcode == SET_STREAM_PATH) && hex.length >= 4) {
+                    source = Integer.parseInt(hex[2] + hex[3], 16);
+                } else if (opcode == ROUTING_CHANGE && hex.length >= 6) {
+                    source = Integer.parseInt(hex[4] + hex[5], 16);
+                }
+            }
             if ("R".equals(m.group(1))) {
                 if (header >> 4 != 0 || time < since || opcode == STANDBY) continue;
                 if (opcode == REPORT_POWER_STATUS) {
@@ -88,6 +107,7 @@ final class CecBus {
                 broadcasts.add(new long[] {time, nack ? 1 : 0});
             }
         }
+        r.otherSource = mine >= 0 && source >= 0 && source != mine;
         int n = broadcasts.size(), refused = 0;
         for (int i = Math.max(0, n - BROADCASTS); i < n; i++) refused += (int) broadcasts.get(i)[1];
         r.refused = n >= REFUSED_AT_LEAST && refused == Math.min(n, BROADCASTS);

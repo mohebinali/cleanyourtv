@@ -35,7 +35,10 @@ package is still `tv.afnon.home`, its name before 0.24, so it updates in place.
   the Samsung's remote works at once (3.5 s after power-on, 2026-11-19) rather than after the Samsung's own 9 to 12 s
   check of its HDMI devices; turned straight back on (within 2 minutes) the TV only asks, and Home is pressed on
   that. A TV turned back on within the 10 s wakes the Chromecast itself, the slower way it always did, and Home is
-  pressed then too. Home also opens Google's own home for half a second before the normal home is back over it, so
+  pressed then too. Not where another device has claimed the TV since it went off: a games console turned on by
+  its controller brings the TV on to itself, and keeps it. Something else's <Standby> with the TV already off (a
+  PlayStation left on going to rest) puts the Chromecast back to sleep, and it is woken again, three times in ten
+  minutes at most. Home also opens Google's own home for half a second before the normal home is back over it, so
   it is pressed under a picture of the screen as it was, lifted once the normal home is in front (`HomeCover.java`).
   Waking the Chromecast leaves the TV off only with its HDMI-CEC power_control_mode set to none (Install), so the
   Chromecast's own power button no longer turns the TV off or on (`TvPower.java`).

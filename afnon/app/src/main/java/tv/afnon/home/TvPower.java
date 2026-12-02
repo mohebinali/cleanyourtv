@@ -96,8 +96,14 @@ final class TvPower {
      * sooner, the TV wakes the Chromecast itself, 8 s into its own start-up (16:52:02 to 16:52:10), so not longer.
      */
     private static final long REWAKE_MS = 10_000;
-    /** The screen going off again this soon after this app woke the Chromecast, the TV still off: not woken again. */
+    /**
+     * Put to sleep again with the TV still off, the Chromecast is woken again, so many times in this long at most:
+     * another device's <Standby> does it (a PlayStation left on going to rest two hours after the TV went off, then
+     * again 16 s after the wake, 2026-11-22 02:02:08 and 02:02:34; woken once only, the Chromecast then lay asleep
+     * and hidden for ten days). More often than this is a wake and a standby going back and forth: left asleep.
+     */
     private static final long REWAKE_AGAIN_MS = 10 * 60_000;
+    private static final int REWAKES_MAX = 3;
     /**
      * The TV's <Standby> makes the CEC state "inactive" about 0.5 s before the screen goes off; the Chromecast's own
      * sleep, about 0.35 s after it (2026-11-03 17:22:07, 17:55:11). A state turned this recently is the latter's.
@@ -173,6 +179,9 @@ final class TvPower {
     private boolean dreaming;
     /** rewake's alarm is set (cancelling one that isn't makes Android log a warning). */
     private boolean rewakeSet;
+    /** How many times it was put to sleep again with the TV off, counted from when. */
+    private int rewakes;
+    private long rewakesFrom;
     /** HDMI-CEC from the TV counts for its coming on from this wall-clock time: the second after it went off. */
     private long offWall;
     /** When the TV went off, when its hot-plug last came back while it was, and when the history was last read. */
@@ -336,6 +345,16 @@ final class TvPower {
         });
     }
 
+    /** The test hook: HDMI-CEC's whole history read and what it says logged, to check the reading on a TV. */
+    void testCec() {
+        cecReader.post(() -> {
+            CecBus.Reading r = CecBus.read(service, 0);
+            Log.i(TAG, r == null ? "test: HDMI-CEC history not readable" : "test: HDMI-CEC history says: TV on "
+                + r.tvSaysOn + ", TV asked " + r.tvAsked + ", another device is the source " + r.otherSource
+                + ", broadcasts refused " + r.refused);
+        });
+    }
+
     /** The test hook: Home pressed under cover, as when the TV comes on (a few seconds on, time to look). */
     void testCover() {
         handler.postDelayed(this::home, 3_000);
@@ -377,7 +396,8 @@ final class TvPower {
      * The screen went off. For the TV turning off, HDMI-CEC said "inactive" before it did (it already does with the TV
      * on another input); for the Chromecast's own sleep, a remote's power button, only after (OWN_SLEEP_MS), and that
      * is left as it is, reachable for the phone that may wake it. For the TV, the Chromecast is hidden from phones
-     * and woken again 10 s later, once; where that switched the TV on earlier, it stays asleep, hidden until it wakes.
+     * and woken again 10 s later, and again when something puts it back to sleep with the TV still off (REWAKES_MAX);
+     * where a wake switched the TV on earlier, it stays asleep, hidden until it wakes.
      */
     private void screenOff() {
         cancelRewake();
@@ -391,16 +411,28 @@ final class TvPower {
             Events.log(service, TAG, "TV off: hidden until the Chromecast wakes");
             return;
         }
-        if (ready && now - rewokeAt < REWAKE_AGAIN_MS) {
-            Events.log(service, TAG, "TV off again just after the Chromecast was woken for it: left asleep, hidden");
-            return;
+        if (ready) {
+            // The TV is off already (what it was showing as it went off stands): something else's <Standby>.
+            if (now - rewakesFrom > REWAKE_AGAIN_MS) {
+                rewakesFrom = now;
+                rewakes = 0;
+            }
+            if (++rewakes > REWAKES_MAX) {
+                Events.log(service, TAG, "put to sleep again with the TV off, more than " + REWAKES_MAX
+                    + " times in ten minutes: left asleep, hidden");
+                return;
+            }
+            Events.log(service, TAG, "put to sleep again with the TV off: woken again in " + REWAKE_MS / 1000 + " s");
+        } else {
+            backHere = now - leftAt < LEFT_AT_OFF_MS;
+            prefs().edit().putBoolean(PREF_TV_OFF_HERE, backHere).apply();
+            tvWentOff();
+            setReady(true);
+            rewakesFrom = now;
+            rewakes = 0;
+            Events.log(service, TAG, "TV off" + (backHere ? ", from the Chromecast" : "") + ": hidden from phones, "
+                + "the Chromecast woken again in " + REWAKE_MS / 1000 + " s to be ready");
         }
-        backHere = now - leftAt < LEFT_AT_OFF_MS;
-        prefs().edit().putBoolean(PREF_TV_OFF_HERE, backHere).apply();
-        tvWentOff();
-        setReady(true);
-        Events.log(service, TAG, "TV off" + (backHere ? ", from the Chromecast" : "") + ": hidden from phones, the "
-            + "Chromecast woken again in " + REWAKE_MS / 1000 + " s to be ready");
         if (alarms != null) {
             alarms.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + REWAKE_MS, "afnon:rewake", rewake, handler);
             rewakeSet = true;
@@ -554,14 +586,16 @@ final class TvPower {
                 if (told != null) told.run();
             }
             if (off && ready && count == offCount && interactive()) {
+                // Home only for a TV coming back to the Chromecast: not where another device has claimed it since it
+                // went off (a games console turned on by its controller brings the TV on to itself).
+                boolean back = backHere && !reading.otherSource;
                 if (reading.tvSaysOn) {
-                    boolean announce = backHere;
-                    tvOn("the TV says its power is on");
-                    if (announce) home();
+                    tvOn("the TV says its power is on" + (reading.otherSource ? ", on another device" : ""));
+                    if (back) home();
                 } else if (reading.tvAsked >= TV_ASKS_UP) {
-                    boolean announce = backHere && SystemClock.elapsedRealtime() - offAt < BACK_SOON_MS;
+                    boolean soon = SystemClock.elapsedRealtime() - offAt < BACK_SOON_MS;
                     tvOn("the TV is asking after its HDMI devices (powering up)");
-                    if (announce) home();
+                    if (back && soon) home();
                 }
             }
         }
